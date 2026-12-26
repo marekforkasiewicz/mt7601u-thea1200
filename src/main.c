@@ -391,7 +391,7 @@ out:
 	rcu_read_unlock();
 }
 
-/* okazyjki API 3.10: sw_scan bez vif/addr */
+/* 3.10 API wrappers: sw_scan callbacks take no vif/addr */
 static void
 mt7601u_sw_scan_310(struct ieee80211_hw *hw)
 {
@@ -421,6 +421,6 @@ const struct ieee80211_ops mt7601u_ops = {
 	.sw_scan_start = mt7601u_sw_scan_310,
 	.sw_scan_complete = mt7601u_sw_scan_complete_310,
 	.ampdu_action = mt76_ampdu_action,
-	/* 3.10 nie ma .sta_rate_tbl_update */
+	/* 3.10 has no .sta_rate_tbl_update */
 	.set_rts_threshold = mt7601u_set_rts_threshold,
 };

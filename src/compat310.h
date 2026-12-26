@@ -1,4 +1,4 @@
-/* Warstwa zgodności API: sterownik z linux-4.2 na jądro 3.10.65 (THE A1200 / Pandory1200). */
+/* API compatibility layer: linux-4.2 driver on kernel 3.10.65 (THE A1200 / Pandory1200). */
 #ifndef MT7601U_COMPAT310_H
 #define MT7601U_COMPAT310_H
 
@@ -8,12 +8,12 @@
 #include <linux/skbuff.h>
 #include <net/mac80211.h>
 
-/* 3.10 nie ma ether_addr_copy() */
+/* 3.10 has no ether_addr_copy() */
 #ifndef ether_addr_copy
 #define ether_addr_copy(dst, src)	memcpy((dst), (src), ETH_ALEN)
 #endif
 
-/* 3.10 nie zna flagi STBC; bit 12 wolny w ieee80211_rx_status.flag */
+/* 3.10 has no STBC flag; bit 12 is free in ieee80211_rx_status.flag */
 #ifndef RX_FLAG_STBC_SHIFT
 #define RX_FLAG_STBC_SHIFT	12
 #endif
@@ -53,7 +53,7 @@ static inline void ieee80211_tx_status_noskb(struct ieee80211_hw *hw,
 }
 #endif
 
-/* 3.10 nie ma skb_put_padto(); w linux-4.2 zwraca 0=OK, ujemny kod=błąd! */
+/* 3.10 has no skb_put_padto(); in linux-4.2 it returns 0 on success, negative on error */
 #ifndef skb_put_padto
 static inline int skb_put_padto(struct sk_buff *skb, unsigned int len)
 {
@@ -68,7 +68,7 @@ static inline int skb_put_padto(struct sk_buff *skb, unsigned int len)
 }
 #endif
 
-/* 3.10 nie ma dev_err_once() ani dev_alloc_pages() (wołane m.in. w tasklecie -> GFP_ATOMIC!) */
+/* 3.10 has no dev_err_once() or dev_alloc_pages() (also called from a tasklet -> GFP_ATOMIC) */
 #ifndef dev_err_once
 #define dev_err_once(dev, fmt, ...)	dev_err(dev, fmt, ##__VA_ARGS__)
 #endif
@@ -80,7 +80,7 @@ static inline struct page *dev_alloc_pages(unsigned int order)
 }
 #endif
 
-/* skb_add_rx_frag nie jest eksportowane w jądrze THEA1200 -> inline odpowiednik z 3.10 */
+/* skb_add_rx_frag is not exported by the THEA1200 kernel -> inline copy of the 3.10 version */
 static inline void mt7601u_skb_add_rx_frag(struct sk_buff *skb, int i,
 					   struct page *page, int off,
 					   int size, unsigned int truesize)
@@ -92,10 +92,10 @@ static inline void mt7601u_skb_add_rx_frag(struct sk_buff *skb, int i,
 }
 #define skb_add_rx_frag mt7601u_skb_add_rx_frag
 
-/* usb_poison_urb nie jest eksportowane w jądrze THEA1200 -> usb_kill_urb */
+/* usb_poison_urb is not exported by the THEA1200 kernel -> usb_kill_urb */
 #define usb_poison_urb(urb)	usb_kill_urb(urb)
 
-/* 3.10: brak ieee80211_hw_set() i krótkich nazw flag */
+/* 3.10 has no ieee80211_hw_set() or short flag names */
 #ifndef ieee80211_hw_set
 #define ieee80211_hw_set(hw, f)		((hw)->flags |= (f))
 #endif
@@ -105,12 +105,12 @@ static inline void mt7601u_skb_add_rx_frag(struct sk_buff *skb, int i,
 #define AMPDU_AGGREGATION		IEEE80211_HW_AMPDU_AGGREGATION
 #define SUPPORTS_RC_TABLE		IEEE80211_HW_SUPPORTS_RC_TABLE
 
-/* 3.10 nie zna tej cechy wiphy */
+/* 3.10 does not know this wiphy feature */
 #ifndef NL80211_FEATURE_ACTIVE_MONITOR
 #define NL80211_FEATURE_ACTIVE_MONITOR	0
 #endif
 
-/* 3.10 nie ma devm_kmemdup() */
+/* 3.10 has no devm_kmemdup() */
 #ifndef devm_kmemdup
 static inline void *devm_kmemdup(struct device *dev, const void *src,
 				 size_t len, gfp_t gfp)

@@ -116,7 +116,7 @@ void mt7601u_tx_status(struct mt7601u_dev *dev, struct sk_buff *skb)
 	ieee80211_tx_info_clear_status(info);
 	info->status.rates[0].idx = -1;
 	info->flags |= IEEE80211_TX_STAT_ACK;
-	/* wolane z przerwania USB */
+	/* called from USB interrupt context */
 	ieee80211_tx_status_irqsafe(dev->hw, skb);
 }
 
