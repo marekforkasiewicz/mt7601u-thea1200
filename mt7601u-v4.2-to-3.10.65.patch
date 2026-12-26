@@ -1,0 +1,1029 @@
+diff -ruN a/compat310.h b/compat310.h
+--- a/compat310.h	1970-01-01 01:00:00.000000000 +0100
++++ b/compat310.h	2026-12-25 23:31:39.314735408 +0100
+@@ -0,0 +1,125 @@
++/* Warstwa zgodności API: sterownik z linux-4.2 na jądro 3.10.65 (THE A1200 / Pandory1200). */
++#ifndef MT7601U_COMPAT310_H
++#define MT7601U_COMPAT310_H
++
++#include <linux/netdevice.h>
++#include <linux/gfp.h>
++#include <linux/usb.h>
++#include <linux/skbuff.h>
++#include <net/mac80211.h>
++
++/* 3.10 nie ma ether_addr_copy() */
++#ifndef ether_addr_copy
++#define ether_addr_copy(dst, src)	memcpy((dst), (src), ETH_ALEN)
++#endif
++
++/* 3.10 nie zna flagi STBC; bit 12 wolny w ieee80211_rx_status.flag */
++#ifndef RX_FLAG_STBC_SHIFT
++#define RX_FLAG_STBC_SHIFT	12
++#endif
++
++/*
++ * 3.10 has no ieee80211_tx_status_noskb(). Rate control only learns about
++ * transmissions from ieee80211_tx_status*(), which looks the station up by
++ * the addresses in the frame, so report the status on a header-only data
++ * frame. It is not a QoS frame, so it never starts a BA session.
++ */
++#ifndef ieee80211_tx_status_noskb
++static inline void ieee80211_tx_status_noskb(struct ieee80211_hw *hw,
++		struct ieee80211_sta *sta, struct ieee80211_tx_info *info)
++{
++	struct ieee80211_hdr_3addr *hdr;
++	struct sk_buff *skb;
++
++	if (!sta)
++		return;
++
++	skb = alloc_skb(64 + sizeof(*hdr), GFP_ATOMIC);
++	if (!skb)
++		return;
++
++	skb_reserve(skb, 64);
++	hdr = (struct ieee80211_hdr_3addr *)skb_put(skb, sizeof(*hdr));
++	memset(hdr, 0, sizeof(*hdr));
++	hdr->frame_control = cpu_to_le16(IEEE80211_FTYPE_DATA |
++					 IEEE80211_STYPE_DATA |
++					 IEEE80211_FCTL_TODS);
++	memcpy(hdr->addr1, sta->addr, ETH_ALEN);
++	memcpy(hdr->addr2, hw->wiphy->perm_addr, ETH_ALEN);
++	memcpy(hdr->addr3, sta->addr, ETH_ALEN);
++
++	*IEEE80211_SKB_CB(skb) = *info;
++	ieee80211_tx_status_irqsafe(hw, skb);
++}
++#endif
++
++/* 3.10 nie ma skb_put_padto(); w linux-4.2 zwraca 0=OK, ujemny kod=błąd! */
++#ifndef skb_put_padto
++static inline int skb_put_padto(struct sk_buff *skb, unsigned int len)
++{
++	unsigned int size = skb->len;
++
++	if (len <= size)
++		return 0;
++	if (skb_pad(skb, len - size))
++		return -ENOMEM;
++	__skb_put(skb, len - size);
++	return 0;
++}
++#endif
++
++/* 3.10 nie ma dev_err_once() ani dev_alloc_pages() (wołane m.in. w tasklecie -> GFP_ATOMIC!) */
++#ifndef dev_err_once
++#define dev_err_once(dev, fmt, ...)	dev_err(dev, fmt, ##__VA_ARGS__)
++#endif
++
++#ifndef dev_alloc_pages
++static inline struct page *dev_alloc_pages(unsigned int order)
++{
++	return alloc_pages(GFP_ATOMIC | __GFP_NOWARN | __GFP_COMP, order);
++}
++#endif
++
++/* skb_add_rx_frag nie jest eksportowane w jądrze THEA1200 -> inline odpowiednik z 3.10 */
++static inline void mt7601u_skb_add_rx_frag(struct sk_buff *skb, int i,
++					   struct page *page, int off,
++					   int size, unsigned int truesize)
++{
++	skb_fill_page_desc(skb, i, page, off, size);
++	skb->len += size;
++	skb->data_len += size;
++	skb->truesize += truesize;
++}
++#define skb_add_rx_frag mt7601u_skb_add_rx_frag
++
++/* usb_poison_urb nie jest eksportowane w jądrze THEA1200 -> usb_kill_urb */
++#define usb_poison_urb(urb)	usb_kill_urb(urb)
++
++/* 3.10: brak ieee80211_hw_set() i krótkich nazw flag */
++#ifndef ieee80211_hw_set
++#define ieee80211_hw_set(hw, f)		((hw)->flags |= (f))
++#endif
++#define SIGNAL_DBM			IEEE80211_HW_SIGNAL_DBM
++#define PS_NULLFUNC_STACK		IEEE80211_HW_PS_NULLFUNC_STACK
++#define SUPPORTS_HT_CCK_RATES		IEEE80211_HW_SUPPORTS_HT_CCK_RATES
++#define AMPDU_AGGREGATION		IEEE80211_HW_AMPDU_AGGREGATION
++#define SUPPORTS_RC_TABLE		IEEE80211_HW_SUPPORTS_RC_TABLE
++
++/* 3.10 nie zna tej cechy wiphy */
++#ifndef NL80211_FEATURE_ACTIVE_MONITOR
++#define NL80211_FEATURE_ACTIVE_MONITOR	0
++#endif
++
++/* 3.10 nie ma devm_kmemdup() */
++#ifndef devm_kmemdup
++static inline void *devm_kmemdup(struct device *dev, const void *src,
++				 size_t len, gfp_t gfp)
++{
++	void *dst = devm_kmalloc(dev, len, gfp);
++	if (dst)
++		memcpy(dst, src, len);
++	return dst;
++}
++#endif
++
++#endif /* MT7601U_COMPAT310_H */
+diff -ruN a/debugfs.c b/debugfs.c
+--- a/debugfs.c	2026-12-25 23:21:34.480873801 +0100
++++ b/debugfs.c	1970-01-01 01:00:00.000000000 +0100
+@@ -1,172 +0,0 @@
+-/*
+- * Copyright (C) 2014 Felix Fietkau <nbd@openwrt.org>
+- * Copyright (C) 2015 Jakub Kicinski <kubakici@wp.pl>
+- *
+- * This program is free software; you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License version 2
+- * as published by the Free Software Foundation
+- *
+- * This program is distributed in the hope that it will be useful,
+- * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
+- */
+-
+-#include <linux/debugfs.h>
+-
+-#include "mt7601u.h"
+-#include "eeprom.h"
+-
+-static int
+-mt76_reg_set(void *data, u64 val)
+-{
+-	struct mt7601u_dev *dev = data;
+-
+-	mt76_wr(dev, dev->debugfs_reg, val);
+-	return 0;
+-}
+-
+-static int
+-mt76_reg_get(void *data, u64 *val)
+-{
+-	struct mt7601u_dev *dev = data;
+-
+-	*val = mt76_rr(dev, dev->debugfs_reg);
+-	return 0;
+-}
+-
+-DEFINE_SIMPLE_ATTRIBUTE(fops_regval, mt76_reg_get, mt76_reg_set, "0x%08llx\n");
+-
+-static int
+-mt7601u_ampdu_stat_read(struct seq_file *file, void *data)
+-{
+-	struct mt7601u_dev *dev = file->private;
+-	int i, j;
+-
+-#define stat_printf(grp, off, name)					\
+-	seq_printf(file, #name ":\t%llu\n", dev->stats.grp[off])
+-
+-	stat_printf(rx_stat, 0, rx_crc_err);
+-	stat_printf(rx_stat, 1, rx_phy_err);
+-	stat_printf(rx_stat, 2, rx_false_cca);
+-	stat_printf(rx_stat, 3, rx_plcp_err);
+-	stat_printf(rx_stat, 4, rx_fifo_overflow);
+-	stat_printf(rx_stat, 5, rx_duplicate);
+-
+-	stat_printf(tx_stat, 0, tx_fail_cnt);
+-	stat_printf(tx_stat, 1, tx_bcn_cnt);
+-	stat_printf(tx_stat, 2, tx_success);
+-	stat_printf(tx_stat, 3, tx_retransmit);
+-	stat_printf(tx_stat, 4, tx_zero_len);
+-	stat_printf(tx_stat, 5, tx_underflow);
+-
+-	stat_printf(aggr_stat, 0, non_aggr_tx);
+-	stat_printf(aggr_stat, 1, aggr_tx);
+-
+-	stat_printf(zero_len_del, 0, tx_zero_len_del);
+-	stat_printf(zero_len_del, 1, rx_zero_len_del);
+-#undef stat_printf
+-
+-	seq_puts(file, "Aggregations stats:\n");
+-	for (i = 0; i < 4; i++) {
+-		for (j = 0; j < 8; j++)
+-			seq_printf(file, "%08llx ",
+-				   dev->stats.aggr_n[i * 8 + j]);
+-		seq_putc(file, '\n');
+-	}
+-
+-	seq_printf(file, "recent average AMPDU len: %d\n",
+-		   atomic_read(&dev->avg_ampdu_len));
+-
+-	return 0;
+-}
+-
+-static int
+-mt7601u_ampdu_stat_open(struct inode *inode, struct file *f)
+-{
+-	return single_open(f, mt7601u_ampdu_stat_read, inode->i_private);
+-}
+-
+-static const struct file_operations fops_ampdu_stat = {
+-	.open = mt7601u_ampdu_stat_open,
+-	.read = seq_read,
+-	.llseek = seq_lseek,
+-	.release = single_release,
+-};
+-
+-static int
+-mt7601u_eeprom_param_read(struct seq_file *file, void *data)
+-{
+-	struct mt7601u_dev *dev = file->private;
+-	struct mt7601u_rate_power *rp = &dev->ee->power_rate_table;
+-	struct tssi_data *td = &dev->ee->tssi_data;
+-	int i;
+-
+-	seq_printf(file, "RF freq offset: %hhx\n", dev->ee->rf_freq_off);
+-	seq_printf(file, "RSSI offset: %hhx %hhx\n",
+-		   dev->ee->rssi_offset[0], dev->ee->rssi_offset[1]);
+-	seq_printf(file, "Reference temp: %hhx\n", dev->ee->ref_temp);
+-	seq_printf(file, "LNA gain: %hhx\n", dev->ee->lna_gain);
+-	seq_printf(file, "Reg channels: %hhu-%hhu\n", dev->ee->reg.start,
+-		   dev->ee->reg.start + dev->ee->reg.num - 1);
+-
+-	seq_puts(file, "Per rate power:\n");
+-	for (i = 0; i < 2; i++)
+-		seq_printf(file, "\t raw:%02hhx bw20:%02hhx bw40:%02hhx\n",
+-			   rp->cck[i].raw, rp->cck[i].bw20, rp->cck[i].bw40);
+-	for (i = 0; i < 4; i++)
+-		seq_printf(file, "\t raw:%02hhx bw20:%02hhx bw40:%02hhx\n",
+-			   rp->ofdm[i].raw, rp->ofdm[i].bw20, rp->ofdm[i].bw40);
+-	for (i = 0; i < 4; i++)
+-		seq_printf(file, "\t raw:%02hhx bw20:%02hhx bw40:%02hhx\n",
+-			   rp->ht[i].raw, rp->ht[i].bw20, rp->ht[i].bw40);
+-
+-	seq_puts(file, "Per channel power:\n");
+-	for (i = 0; i < 7; i++)
+-		seq_printf(file, "\t tx_power  ch%u:%02hhx ch%u:%02hhx\n",
+-			   i * 2 + 1, dev->ee->chan_pwr[i * 2],
+-			   i * 2 + 2, dev->ee->chan_pwr[i * 2 + 1]);
+-
+-	if (!dev->ee->tssi_enabled)
+-		return 0;
+-
+-	seq_puts(file, "TSSI:\n");
+-	seq_printf(file, "\t slope:%02hhx\n", td->slope);
+-	seq_printf(file, "\t offset=%02hhx %02hhx %02hhx\n",
+-		   td->offset[0], td->offset[1], td->offset[2]);
+-	seq_printf(file, "\t delta_off:%08x\n", td->tx0_delta_offset);
+-
+-	return 0;
+-}
+-
+-static int
+-mt7601u_eeprom_param_open(struct inode *inode, struct file *f)
+-{
+-	return single_open(f, mt7601u_eeprom_param_read, inode->i_private);
+-}
+-
+-static const struct file_operations fops_eeprom_param = {
+-	.open = mt7601u_eeprom_param_open,
+-	.read = seq_read,
+-	.llseek = seq_lseek,
+-	.release = single_release,
+-};
+-
+-void mt7601u_init_debugfs(struct mt7601u_dev *dev)
+-{
+-	struct dentry *dir;
+-
+-	dir = debugfs_create_dir("mt7601u", dev->hw->wiphy->debugfsdir);
+-	if (!dir)
+-		return;
+-
+-	debugfs_create_u8("temperature", S_IRUSR, dir, &dev->raw_temp);
+-	debugfs_create_u32("temp_mode", S_IRUSR, dir, &dev->temp_mode);
+-
+-	debugfs_create_u32("regidx", S_IRUSR | S_IWUSR, dir, &dev->debugfs_reg);
+-	debugfs_create_file("regval", S_IRUSR | S_IWUSR, dir, dev,
+-			    &fops_regval);
+-	debugfs_create_file("ampdu_stat", S_IRUSR, dir, dev, &fops_ampdu_stat);
+-	debugfs_create_file("eeprom_param", S_IRUSR, dir, dev,
+-			    &fops_eeprom_param);
+-}
+diff -ruN a/dma.c b/dma.c
+--- a/dma.c	2026-12-25 23:21:34.481009648 +0100
++++ b/dma.c	2026-12-25 23:31:39.315091152 +0100
+@@ -411,7 +411,7 @@
+ 
+ 	for (i = 0; i < N_RX_ENTRIES; i++) {
+ 		dev->rx_q.e[i].urb = usb_alloc_urb(0, GFP_KERNEL);
+-		dev->rx_q.e[i].p = dev_alloc_pages(MT_RX_ORDER);
++		dev->rx_q.e[i].p = alloc_pages(GFP_KERNEL | __GFP_NOWARN | __GFP_COMP, MT_RX_ORDER);
+ 
+ 		if (!dev->rx_q.e[i].urb || !dev->rx_q.e[i].p)
+ 			return -ENOMEM;
+diff -ruN a/init.c b/init.c
+--- a/init.c	2026-12-25 23:21:34.481116200 +0100
++++ b/init.c	2026-12-25 23:31:39.315277114 +0100
+@@ -350,7 +350,6 @@
+ 		goto err;
+ 	}
+ 
+-	/* Wait for ASIC ready after FW load. */
+ 	ret = mt7601u_wait_asic_ready(dev);
+ 	if (ret)
+ 		goto err;
+@@ -413,7 +412,6 @@
+ 	mt7601u_mac_set_ctrlch(dev, false);
+ 	mt7601u_bbp_set_ctrlch(dev, false);
+ 	mt7601u_bbp_set_bw(dev, MT_BW_20);
+-
+ 	return 0;
+ 
+ err_rx:
+@@ -447,6 +445,11 @@
+ 	dev = hw->priv;
+ 	dev->dev = pdev;
+ 	dev->hw = hw;
++	dev->vend_buf = kmalloc(sizeof(*dev->vend_buf), GFP_KERNEL);
++	if (!dev->vend_buf) {
++		ieee80211_free_hw(hw);
++		return NULL;
++	}
+ 	mutex_init(&dev->vendor_req_mutex);
+ 	mutex_init(&dev->reg_atomic_mutex);
+ 	mutex_init(&dev->hw_atomic_mutex);
+@@ -624,5 +627,6 @@
+ 
+ 	mt7601u_init_debugfs(dev);
+ 
++
+ 	return 0;
+ }
+diff -ruN a/mac.c b/mac.c
+--- a/mac.c	2026-12-25 23:21:34.481227481 +0100
++++ b/mac.c	2026-12-25 23:31:39.315384277 +0100
+@@ -463,9 +463,9 @@
+ 		status->flag |= RX_FLAG_IV_STRIPPED | RX_FLAG_MMIC_STRIPPED;
+ 	}
+ 
+-	status->chains = BIT(0);
++	status->antenna = 0;
+ 	rssi = mt7601u_phy_get_rssi(dev, rxwi, rate);
+-	status->chain_signal[0] = status->signal = rssi;
++	status->signal = rssi;
+ 	status->freq = dev->chandef.chan->center_freq;
+ 	status->band = dev->chandef.chan->band;
+ 
+diff -ruN a/main.c b/main.c
+--- a/main.c	2026-12-25 23:21:34.481320136 +0100
++++ b/main.c	2026-12-25 23:31:39.315550752 +0100
+@@ -391,6 +391,19 @@
+ 	rcu_read_unlock();
+ }
+ 
++/* okazyjki API 3.10: sw_scan bez vif/addr */
++static void
++mt7601u_sw_scan_310(struct ieee80211_hw *hw)
++{
++	mt7601u_sw_scan(hw, NULL, NULL);
++}
++
++static void
++mt7601u_sw_scan_complete_310(struct ieee80211_hw *hw)
++{
++	mt7601u_sw_scan_complete(hw, NULL);
++}
++
+ const struct ieee80211_ops mt7601u_ops = {
+ 	.tx = mt7601u_tx,
+ 	.start = mt7601u_start,
+@@ -405,9 +418,9 @@
+ 	.sta_notify = mt7601u_sta_notify,
+ 	.set_key = mt7601u_set_key,
+ 	.conf_tx = mt7601u_conf_tx,
+-	.sw_scan_start = mt7601u_sw_scan,
+-	.sw_scan_complete = mt7601u_sw_scan_complete,
++	.sw_scan_start = mt7601u_sw_scan_310,
++	.sw_scan_complete = mt7601u_sw_scan_complete_310,
+ 	.ampdu_action = mt76_ampdu_action,
+-	.sta_rate_tbl_update = mt76_sta_rate_tbl_update,
++	/* 3.10 nie ma .sta_rate_tbl_update */
+ 	.set_rts_threshold = mt7601u_set_rts_threshold,
+ };
+diff -ruN a/Makefile b/Makefile
+--- a/Makefile	2026-12-25 23:21:34.481408864 +0100
++++ b/Makefile	2026-12-25 23:31:39.316090013 +0100
+@@ -1,9 +1,3 @@
+-ccflags-y += -D__CHECK_ENDIAN__
+-
+-obj-$(CONFIG_MT7601U)	+= mt7601u.o
+-
+-mt7601u-objs	= \
+-	usb.o init.o main.o mcu.o trace.o dma.o core.o eeprom.o phy.o \
+-	mac.o util.o debugfs.o tx.o
+-
+-CFLAGS_trace.o := -I$(src)
++obj-m += mt7601u.o
++mt7601u-y := main.o core.o mac.o phy.o tx.o usb.o mcu.o dma.o eeprom.o util.o init.o trace.o
++ccflags-y += -I$(src) -include $(src)/compat310.h -Wno-declaration-after-statement
+diff -ruN a/mcu.c b/mcu.c
+--- a/mcu.c	2026-12-25 23:21:34.481491601 +0100
++++ b/mcu.c	2026-12-25 23:31:39.315590808 +0100
+@@ -15,6 +15,7 @@
+ 
+ #include <linux/kernel.h>
+ #include <linux/firmware.h>
++#include "mt7601u_fw_builtin.h"
+ #include <linux/delay.h>
+ #include <linux/usb.h>
+ #include <linux/skbuff.h>
+@@ -89,7 +90,7 @@
+ 		rxfce = get_unaligned_le32(dev->mcu.resp.buf);
+ 		urb_status = urb->status * mt7601u_urb_has_error(urb);
+ 
+-		ret = mt7601u_usb_submit_buf(dev, USB_DIR_IN, MT_EP_IN_CMD_RESP,
++	ret = mt7601u_usb_submit_buf(dev, USB_DIR_IN, MT_EP_IN_CMD_RESP,
+ 					     &dev->mcu.resp, GFP_KERNEL,
+ 					     mt7601u_complete_urb,
+ 					     &dev->mcu.resp_cmpl);
+@@ -415,9 +416,13 @@
+ 	if (firmware_running(dev))
+ 		return 0;
+ 
+-	ret = request_firmware(&fw, MT7601U_FIRMWARE, dev->dev);
+-	if (ret)
+-		return ret;
++	{
++		static const struct firmware builtin_fw = {
++			.size = sizeof(mt7601u_fw_builtin),
++			.data = mt7601u_fw_builtin,
++		};
++		fw = &builtin_fw;
++	}
+ 
+ 	if (!fw || !fw->data || fw->size < sizeof(*hdr))
+ 		goto err_inv_fw;
+@@ -477,13 +482,10 @@
+ 
+ 	ret = mt7601u_upload_firmware(dev, (const struct mt76_fw *)fw->data);
+ 
+-	release_firmware(fw);
+-
+ 	return ret;
+ 
+ err_inv_fw:
+ 	dev_err(dev->dev, "Invalid firmware image\n");
+-	release_firmware(fw);
+ 	return -ENOENT;
+ }
+ 
+diff -ruN a/mt7601u.h b/mt7601u.h
+--- a/mt7601u.h	2026-12-25 23:21:34.481589466 +0100
++++ b/mt7601u.h	2026-12-25 23:31:39.314608909 +0100
+@@ -184,6 +184,7 @@
+ 	struct mt7601u_eeprom_params *ee;
+ 
+ 	struct mutex vendor_req_mutex;
++	__le32 *vend_buf;
+ 	struct mutex reg_atomic_mutex;
+ 	struct mutex hw_atomic_mutex;
+ 
+@@ -276,7 +277,10 @@
+ 
+ extern const struct ieee80211_ops mt7601u_ops;
+ 
+-void mt7601u_init_debugfs(struct mt7601u_dev *dev);
++/* debugfs is off on THEA1200: struct inode differs from the public 3.10 tree,
++ * so opening the files would read a bad i_private and oops.
++ */
++static inline void mt7601u_init_debugfs(struct mt7601u_dev *dev) { }
+ 
+ u32 mt7601u_rr(struct mt7601u_dev *dev, u32 offset);
+ void mt7601u_wr(struct mt7601u_dev *dev, u32 offset, u32 val);
+diff -ruN a/trace.c b/trace.c
+--- a/trace.c	2026-12-25 23:21:34.481668596 +0100
++++ b/trace.c	2026-12-25 23:31:39.315742695 +0100
+@@ -12,10 +12,4 @@
+  * GNU General Public License for more details.
+  */
+ 
+-#include <linux/module.h>
+-
+-#ifndef __CHECKER__
+-#define CREATE_TRACE_POINTS
+-#include "trace.h"
+-
+-#endif
++/* Tracepoints stubbed for Linux 3.10.65 (THE A1200 / Pandory1200) */
+diff -ruN a/trace.h b/trace.h
+--- a/trace.h	2026-12-25 23:21:34.481828880 +0100
++++ b/trace.h	2026-12-25 23:31:39.315772251 +0100
+@@ -1,400 +1,26 @@
+-/*
+- * Copyright (C) 2014 Felix Fietkau <nbd@openwrt.org>
+- * Copyright (C) 2015 Jakub Kicinski <kubakici@wp.pl>
+- *
+- * This program is free software; you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License version 2
+- * as published by the Free Software Foundation
+- *
+- * This program is distributed in the hope that it will be useful,
+- * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
+- */
+-
+-#if !defined(__MT7601U_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
++#ifndef __MT7601U_TRACE_H
+ #define __MT7601U_TRACE_H
+-
+-#include <linux/tracepoint.h>
+ #include "mt7601u.h"
+ #include "mac.h"
+-
+-#undef TRACE_SYSTEM
+-#define TRACE_SYSTEM mt7601u
+-
+-#define MAXNAME		32
+-#define DEV_ENTRY	__array(char, wiphy_name, 32)
+-#define DEV_ASSIGN	strlcpy(__entry->wiphy_name,			\
+-				wiphy_name(dev->hw->wiphy), MAXNAME)
+-#define DEV_PR_FMT	"%s "
+-#define DEV_PR_ARG	__entry->wiphy_name
+-
+-#define REG_ENTRY	__field(u32, reg) __field(u32, val)
+-#define REG_ASSIGN	__entry->reg = reg; __entry->val = val
+-#define REG_PR_FMT	"%04x=%08x"
+-#define REG_PR_ARG	__entry->reg, __entry->val
+-
+-DECLARE_EVENT_CLASS(dev_reg_evt,
+-	TP_PROTO(struct mt7601u_dev *dev, u32 reg, u32 val),
+-	TP_ARGS(dev, reg, val),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		REG_ENTRY
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		REG_ASSIGN;
+-	),
+-	TP_printk(
+-		DEV_PR_FMT REG_PR_FMT,
+-		DEV_PR_ARG, REG_PR_ARG
+-	)
+-);
+-
+-DEFINE_EVENT(dev_reg_evt, reg_read,
+-	TP_PROTO(struct mt7601u_dev *dev, u32 reg, u32 val),
+-	TP_ARGS(dev, reg, val)
+-);
+-
+-DEFINE_EVENT(dev_reg_evt, reg_write,
+-	TP_PROTO(struct mt7601u_dev *dev, u32 reg, u32 val),
+-	TP_ARGS(dev, reg, val)
+-);
+-
+-TRACE_EVENT(mt_submit_urb,
+-	TP_PROTO(struct mt7601u_dev *dev, struct urb *u),
+-	TP_ARGS(dev, u),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY __field(unsigned, pipe) __field(u32, len)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->pipe = u->pipe;
+-		__entry->len = u->transfer_buffer_length;
+-	),
+-	TP_printk(DEV_PR_FMT "p:%08x len:%u",
+-		  DEV_PR_ARG, __entry->pipe, __entry->len)
+-);
+-
+-#define trace_mt_submit_urb_sync(__dev, __pipe, __len) ({	\
+-	struct urb u;					\
+-	u.pipe = __pipe;				\
+-	u.transfer_buffer_length = __len;		\
+-	trace_mt_submit_urb(__dev, &u);			\
+-})
+-
+-TRACE_EVENT(mt_mcu_msg_send,
+-	TP_PROTO(struct mt7601u_dev *dev,
+-		 struct sk_buff *skb, u32 csum, bool resp),
+-	TP_ARGS(dev, skb, csum, resp),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(u32, info)
+-		__field(u32, csum)
+-		__field(bool, resp)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->info = *(u32 *)skb->data;
+-		__entry->csum = csum;
+-		__entry->resp = resp;
+-	),
+-	TP_printk(DEV_PR_FMT "i:%08x c:%08x r:%d",
+-		  DEV_PR_ARG, __entry->info, __entry->csum, __entry->resp)
+-);
+-
+-TRACE_EVENT(mt_vend_req,
+-	TP_PROTO(struct mt7601u_dev *dev, unsigned pipe, u8 req, u8 req_type,
+-		 u16 val, u16 offset, void *buf, size_t buflen, int ret),
+-	TP_ARGS(dev, pipe, req, req_type, val, offset, buf, buflen, ret),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(unsigned, pipe) __field(u8, req) __field(u8, req_type)
+-		__field(u16, val) __field(u16, offset) __field(void*, buf)
+-		__field(int, buflen) __field(int, ret)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->pipe = pipe;
+-		__entry->req = req;
+-		__entry->req_type = req_type;
+-		__entry->val = val;
+-		__entry->offset = offset;
+-		__entry->buf = buf;
+-		__entry->buflen = buflen;
+-		__entry->ret = ret;
+-	),
+-	TP_printk(DEV_PR_FMT
+-		  "%d p:%08x req:%02hhx %02hhx val:%04hx %04hx buf:%d %d",
+-		  DEV_PR_ARG, __entry->ret, __entry->pipe, __entry->req,
+-		  __entry->req_type, __entry->val, __entry->offset,
+-		  !!__entry->buf, __entry->buflen)
+-);
+-
+-TRACE_EVENT(ee_read,
+-	TP_PROTO(struct mt7601u_dev *dev, int offset, u16 val),
+-	TP_ARGS(dev, offset, val),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(int, o) __field(u16, v)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->o = offset;
+-		__entry->v = val;
+-	),
+-	TP_printk(DEV_PR_FMT "%04x=%04x", DEV_PR_ARG, __entry->o, __entry->v)
+-);
+-
+-DECLARE_EVENT_CLASS(dev_rf_reg_evt,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 bank, u8 reg, u8 val),
+-	TP_ARGS(dev, bank, reg, val),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(u8, bank)
+-		__field(u8, reg)
+-		__field(u8, val)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		REG_ASSIGN;
+-		__entry->bank = bank;
+-	),
+-	TP_printk(
+-		DEV_PR_FMT "%02hhx:%02hhx=%02hhx",
+-		DEV_PR_ARG, __entry->bank, __entry->reg, __entry->val
+-	)
+-);
+-
+-DEFINE_EVENT(dev_rf_reg_evt, rf_read,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 bank, u8 reg, u8 val),
+-	TP_ARGS(dev, bank, reg, val)
+-);
+-
+-DEFINE_EVENT(dev_rf_reg_evt, rf_write,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 bank, u8 reg, u8 val),
+-	TP_ARGS(dev, bank, reg, val)
+-);
+-
+-DECLARE_EVENT_CLASS(dev_bbp_reg_evt,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 reg, u8 val),
+-	TP_ARGS(dev, reg, val),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(u8, reg)
+-		__field(u8, val)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		REG_ASSIGN;
+-	),
+-	TP_printk(
+-		DEV_PR_FMT "%02hhx=%02hhx",
+-		DEV_PR_ARG, __entry->reg, __entry->val
+-	)
+-);
+-
+-DEFINE_EVENT(dev_bbp_reg_evt, bbp_read,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 reg, u8 val),
+-	TP_ARGS(dev, reg, val)
+-);
+-
+-DEFINE_EVENT(dev_bbp_reg_evt, bbp_write,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 reg, u8 val),
+-	TP_ARGS(dev, reg, val)
+-);
+-
+-DECLARE_EVENT_CLASS(dev_simple_evt,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 val),
+-	TP_ARGS(dev, val),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(u8, val)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->val = val;
+-	),
+-	TP_printk(
+-		DEV_PR_FMT "%02hhx", DEV_PR_ARG, __entry->val
+-	)
+-);
+-
+-DEFINE_EVENT(dev_simple_evt, temp_mode,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 val),
+-	TP_ARGS(dev, val)
+-);
+-
+-DEFINE_EVENT(dev_simple_evt, read_temp,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 val),
+-	TP_ARGS(dev, val)
+-);
+-
+-DEFINE_EVENT(dev_simple_evt, freq_cal_adjust,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 val),
+-	TP_ARGS(dev, val)
+-);
+-
+-TRACE_EVENT(freq_cal_offset,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 phy_mode, s8 freq_off),
+-	TP_ARGS(dev, phy_mode, freq_off),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(u8, phy_mode)
+-		__field(s8, freq_off)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->phy_mode = phy_mode;
+-		__entry->freq_off = freq_off;
+-	),
+-	TP_printk(DEV_PR_FMT "phy:%02hhx off:%02hhx",
+-		  DEV_PR_ARG, __entry->phy_mode, __entry->freq_off)
+-);
+-
+-TRACE_EVENT(mt_rx,
+-	TP_PROTO(struct mt7601u_dev *dev, struct mt7601u_rxwi *rxwi, u32 f),
+-	TP_ARGS(dev, rxwi, f),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field_struct(struct mt7601u_rxwi, rxwi)
+-		__field(u32, fce_info)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->rxwi = *rxwi;
+-		__entry->fce_info = f;
+-	),
+-	TP_printk(DEV_PR_FMT "rxi:%08x ctl:%08x frag_sn:%04hx rate:%04hx "
+-		  "uknw:%02hhx z:%02hhx%02hhx%02hhx snr:%02hhx "
+-		  "ant:%02hhx gain:%02hhx freq_o:%02hhx "
+-		  "r:%08x ea:%08x fce:%08x", DEV_PR_ARG,
+-		  le32_to_cpu(__entry->rxwi.rxinfo),
+-		  le32_to_cpu(__entry->rxwi.ctl),
+-		  le16_to_cpu(__entry->rxwi.frag_sn),
+-		  le16_to_cpu(__entry->rxwi.rate),
+-		  __entry->rxwi.unknown,
+-		  __entry->rxwi.zero[0], __entry->rxwi.zero[1],
+-		  __entry->rxwi.zero[2],
+-		  __entry->rxwi.snr, __entry->rxwi.ant,
+-		  __entry->rxwi.gain, __entry->rxwi.freq_off,
+-		  __entry->rxwi.resv2, __entry->rxwi.expert_ant,
+-		  __entry->fce_info)
+-);
+-
+-TRACE_EVENT(mt_tx,
+-	TP_PROTO(struct mt7601u_dev *dev, struct sk_buff *skb,
+-		 struct mt76_sta *sta, struct mt76_txwi *h),
+-	TP_ARGS(dev, skb, sta, h),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field_struct(struct mt76_txwi, h)
+-		__field(struct sk_buff *, skb)
+-		__field(struct mt76_sta *, sta)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->h = *h;
+-		__entry->skb = skb;
+-		__entry->sta = sta;
+-	),
+-	TP_printk(DEV_PR_FMT "skb:%p sta:%p  flg:%04hx rate_ctl:%04hx "
+-		  "ack:%02hhx wcid:%02hhx len_ctl:%05hx", DEV_PR_ARG,
+-		  __entry->skb, __entry->sta,
+-		  le16_to_cpu(__entry->h.flags),
+-		  le16_to_cpu(__entry->h.rate_ctl),
+-		  __entry->h.ack_ctl, __entry->h.wcid,
+-		  le16_to_cpu(__entry->h.len_ctl))
+-);
+-
+-TRACE_EVENT(mt_tx_dma_done,
+-	TP_PROTO(struct mt7601u_dev *dev, struct sk_buff *skb),
+-	TP_ARGS(dev, skb),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(struct sk_buff *, skb)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->skb = skb;
+-	),
+-	TP_printk(DEV_PR_FMT "%p", DEV_PR_ARG, __entry->skb)
+-);
+-
+-TRACE_EVENT(mt_tx_status_cleaned,
+-	TP_PROTO(struct mt7601u_dev *dev, int cleaned),
+-	TP_ARGS(dev, cleaned),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(int, cleaned)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->cleaned = cleaned;
+-	),
+-	TP_printk(DEV_PR_FMT "%d", DEV_PR_ARG, __entry->cleaned)
+-);
+-
+-TRACE_EVENT(mt_tx_status,
+-	TP_PROTO(struct mt7601u_dev *dev, u32 stat1, u32 stat2),
+-	TP_ARGS(dev, stat1, stat2),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(u32, stat1)	__field(u32, stat2)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->stat1 = stat1;
+-		__entry->stat2 = stat2;
+-	),
+-	TP_printk(DEV_PR_FMT "%08x %08x",
+-		  DEV_PR_ARG, __entry->stat1, __entry->stat2)
+-);
+-
+-TRACE_EVENT(mt_rx_dma_aggr,
+-	TP_PROTO(struct mt7601u_dev *dev, int cnt, bool paged),
+-	TP_ARGS(dev, cnt, paged),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(u8, cnt)
+-		__field(bool, paged)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->cnt = cnt;
+-		__entry->paged = paged;
+-	),
+-	TP_printk(DEV_PR_FMT "cnt:%d paged:%d",
+-		  DEV_PR_ARG, __entry->cnt, __entry->paged)
+-);
+-
+-DEFINE_EVENT(dev_simple_evt, set_key,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 val),
+-	TP_ARGS(dev, val)
+-);
+-
+-TRACE_EVENT(set_shared_key,
+-	TP_PROTO(struct mt7601u_dev *dev, u8 vid, u8 key),
+-	TP_ARGS(dev, vid, key),
+-	TP_STRUCT__entry(
+-		DEV_ENTRY
+-		__field(u8, vid)
+-		__field(u8, key)
+-	),
+-	TP_fast_assign(
+-		DEV_ASSIGN;
+-		__entry->vid = vid;
+-		__entry->key = key;
+-	),
+-	TP_printk(DEV_PR_FMT "phy:%02hhx off:%02hhx",
+-		  DEV_PR_ARG, __entry->vid, __entry->key)
+-);
+-
++#define trace_bbp_read(...) do { } while (0)
++#define trace_bbp_write(...) do { } while (0)
++#define trace_freq_cal_adjust(...) do { } while (0)
++#define trace_freq_cal_offset(...) do { } while (0)
++#define trace_mt_mcu_msg_send(...) do { } while (0)
++#define trace_mt_rx(...) do { } while (0)
++#define trace_mt_rx_dma_aggr(...) do { } while (0)
++#define trace_mt_submit_urb(...) do { } while (0)
++#define trace_mt_submit_urb_sync(...) do { } while (0)
++#define trace_mt_tx(...) do { } while (0)
++#define trace_mt_tx_dma_done(...) do { } while (0)
++#define trace_mt_tx_status_cleaned(...) do { } while (0)
++#define trace_mt_vend_req(...) do { } while (0)
++#define trace_read_temp(...) do { } while (0)
++#define trace_reg_read(...) do { } while (0)
++#define trace_reg_write(...) do { } while (0)
++#define trace_rf_read(...) do { } while (0)
++#define trace_rf_write(...) do { } while (0)
++#define trace_set_key(...) do { } while (0)
++#define trace_set_shared_key(...) do { } while (0)
++#define trace_temp_mode(...) do { } while (0)
+ #endif
+-
+-#undef TRACE_INCLUDE_PATH
+-#define TRACE_INCLUDE_PATH .
+-#undef TRACE_INCLUDE_FILE
+-#define TRACE_INCLUDE_FILE trace
+-
+-#include <trace/define_trace.h>
+diff -ruN a/tx.c b/tx.c
+--- a/tx.c	2026-12-25 23:21:34.482036493 +0100
++++ b/tx.c	2026-12-25 23:31:39.315804462 +0100
+@@ -98,7 +98,7 @@
+ static void mt7601u_tx_skb_remove_dma_overhead(struct sk_buff *skb,
+ 					       struct ieee80211_tx_info *info)
+ {
+-	int pkt_len = (unsigned long)info->status.status_driver_data[0];
++	int pkt_len = (unsigned long)info->driver_data[4];
+ 
+ 	skb_pull(skb, sizeof(struct mt76_txwi) + 4);
+ 	if (ieee80211_get_hdrlen_from_skb(skb) % 4)
+@@ -116,7 +116,8 @@
+ 	ieee80211_tx_info_clear_status(info);
+ 	info->status.rates[0].idx = -1;
+ 	info->flags |= IEEE80211_TX_STAT_ACK;
+-	ieee80211_tx_status(dev->hw, skb);
++	/* wolane z przerwania USB */
++	ieee80211_tx_status_irqsafe(dev->hw, skb);
+ }
+ 
+ static int mt7601u_skb_rooms(struct mt7601u_dev *dev, struct sk_buff *skb)
+@@ -204,8 +205,8 @@
+ 	int pkt_len = skb->len;
+ 	int hw_q = skb2q(skb);
+ 
+-	BUILD_BUG_ON(ARRAY_SIZE(info->status.status_driver_data) < 1);
+-	info->status.status_driver_data[0] = (void *)(unsigned long)pkt_len;
++	BUILD_BUG_ON(ARRAY_SIZE(info->driver_data) < 5);
++	info->driver_data[4] = (void *)(unsigned long)pkt_len;
+ 
+ 	if (mt7601u_skb_rooms(dev, skb) || mt76_insert_hdr_pad(skb)) {
+ 		ieee80211_free_txskb(dev->hw, skb);
+diff -ruN a/usb.c b/usb.c
+--- a/usb.c	2026-12-25 23:21:34.482185886 +0100
++++ b/usb.c	2026-12-25 23:31:39.315876789 +0100
+@@ -150,19 +150,23 @@
+ u32 mt7601u_rr(struct mt7601u_dev *dev, u32 offset)
+ {
+ 	int ret;
+-	__le32 reg;
+-	u32 val;
++	u32 val = ~0;
+ 
+ 	WARN_ONCE(offset > USHRT_MAX, "read high off:%08x", offset);
+ 
+-	ret = mt7601u_vendor_request(dev, MT_VEND_MULTI_READ, USB_DIR_IN,
+-				     0, offset, &reg, sizeof(reg));
+-	val = le32_to_cpu(reg);
+-	if (ret > 0 && ret != sizeof(reg)) {
++	mutex_lock(&dev->vendor_req_mutex);
++	*dev->vend_buf = 0;
++	ret = __mt7601u_vendor_request(dev, MT_VEND_MULTI_READ, USB_DIR_IN,
++				       0, offset, dev->vend_buf,
++				       sizeof(*dev->vend_buf));
++	if (ret == -ENODEV)
++		set_bit(MT7601U_STATE_REMOVED, &dev->state);
++	else if (ret == sizeof(*dev->vend_buf))
++		val = le32_to_cpu(*dev->vend_buf);
++	else if (ret > 0)
+ 		dev_err(dev->dev, "Error: wrong size read:%d off:%08x\n",
+ 			ret, offset);
+-		val = ~0;
+-	}
++	mutex_unlock(&dev->vendor_req_mutex);
+ 
+ 	trace_reg_read(dev, offset, val);
+ 	return val;
+@@ -308,6 +312,7 @@
+ 	usb_put_dev(interface_to_usbdev(usb_intf));
+ 
+ 	destroy_workqueue(dev->stat_wq);
++	kfree(dev->vend_buf);
+ 	ieee80211_free_hw(dev->hw);
+ 	return ret;
+ }
+@@ -323,6 +328,7 @@
+ 	usb_put_dev(interface_to_usbdev(usb_intf));
+ 
+ 	destroy_workqueue(dev->stat_wq);
++	kfree(dev->vend_buf);
+ 	ieee80211_free_hw(dev->hw);
+ }
+ 
+@@ -362,6 +368,6 @@
+ 	.resume		= mt7601u_resume,
+ 	.reset_resume	= mt7601u_resume,
+ 	.soft_unbind	= 1,
+-	.disable_hub_initiated_lpm = 1,
++	.disable_hub_initiated_lpm = 0,
+ };
+ module_usb_driver(mt7601u_driver);
