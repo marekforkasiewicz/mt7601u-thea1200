@@ -29,7 +29,7 @@ Check: `dmesg | tail`, `ip link` (expect a `wlan*`), `iw dev`.
 On the Pandory image (USB stick):
 1. Copy `mt7601u.ko` into `/lib/modules/` of the Pandory rootfs.
 2. In `/bin/wifi-autostart`, add `mt7601u` to the module list **after** `mac80211` (it depends on `cfg80211`/`mac80211`).
-3. Reboot with the dongle plugged in; the console brings Wi-Fi up at boot.
+3. Plug in the dongle, then power-cycle the console (unplug the power for about 5 seconds). `reboot -f` over SSH hung our console. Wi-Fi comes up when Pandory starts.
 
 Verify the module matches your kernel before loading — see Pitfalls (`CONFIG_NR_CPUS` and CRCs are console-specific). The `.ko` here is built for `vermagic 3.10.65 SMP preempt mod_unload modversions aarch64`; if yours differs, rebuild from `src/`.
 
