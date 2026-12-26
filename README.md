@@ -50,4 +50,4 @@ Verify the module matches your kernel before loading — see Pitfalls (`CONFIG_N
     md5     77fabbd394c4546a02f5c5adfd952a72
 
 ## Licences
-Driver: GPL-2.0 (Felix Fietkau, Jakub Kicinski and others, see file headers). Firmware: see `LICENCE.firmware`.
+Driver: GPL-2.0, full text in `COPYING` (Felix Fietkau, Jakub Kicinski and others, see file headers). Firmware: see `LICENCE.firmware`.
